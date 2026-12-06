@@ -8,8 +8,8 @@ GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 PEXELS_KEY = os.environ.get("PEXELS_API_KEY", "")
 PIXABAY_KEY = os.environ.get("PIXABAY_API_KEY", "")
 # Free tier models. Pehla na chale to agla try hota hai.
-MODELS = [m for m in [os.environ.get("GEMINI_MODEL"), "gemini-2.5-flash",
-                      "gemini-2.0-flash", "gemini-flash-latest"] if m]
+MODELS = [m for m in [os.environ.get("GEMINI_MODEL"), "gemini-3.5-flash-lite",
+                      "gemini-3.8-flash", "gemini-3.5-flash"] if m]
 UPLOAD = os.environ.get("UPLOAD", "false").lower() == "true"
 PRIVACY = os.environ.get("PRIVACY", "private")  # private / unlisted / public
 VOICE = os.environ.get("VOICE", "hi-IN-MadhurNeural")  # ya hi-IN-SwaraNeural

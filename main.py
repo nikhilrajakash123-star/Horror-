@@ -14,12 +14,23 @@ MODELS = [m for m in [os.environ.get("GEMINI_MODEL"), "gemini-3.5-flash-lite",
                       "gemini-3.8-flash", "gemini-3.5-flash"] if m]
 UPLOAD = os.environ.get("UPLOAD", "false").lower() == "true"
 PRIVACY = os.environ.get("PRIVACY", "private")  # private / unlisted / public
-VOICE = os.environ.get("VOICE", "hi-IN-MadhurNeural")  # ya hi-IN-SwaraNeural
+VOICE = os.environ.get("VOICE", "hi-IN-SwaraNeural")  # meethi ladki ki awaaz
+SCENES = int(os.environ.get("SCENES", "10"))
 VISUAL_MODE = os.environ.get("VISUAL_MODE", "cartoon")  # cartoon / stock
 
-STYLE = ("dark spooky 2D cartoon illustration, bold black outlines, flat colors, "
-         "moody blue and purple night palette, Indian village setting, cinematic, "
+STYLE = ("dark spooky 2D cartoon illustration, bold outlines, flat colors, "
+         "moody blue and purple night palette, Indian setting, cinematic, "
          "vertical composition, no text, no watermark")
+
+# Har mood ke hisaab se awaaz: speed, pitch, scene ke baad ruk
+MOOD = {
+    "calm":       dict(rate="-4%",  pitch="+3Hz", pause=0.35),
+    "mysterious": dict(rate="-12%", pitch="-1Hz", pause=0.50),
+    "tense":      dict(rate="-8%",  pitch="-2Hz", pause=0.50),
+    "scared":     dict(rate="+6%",  pitch="+5Hz", pause=0.30),
+    "shock":      dict(rate="-14%", pitch="-5Hz", pause=0.80),
+    "sad":        dict(rate="-14%", pitch="-1Hz", pause=0.50),
+}
 
 THEMES = [
     "purani haveli me raat ka ek ajeeb waqya",
@@ -52,30 +63,36 @@ def duration(path):
 # ---------------------------------------------------------------- 1. KAHANI
 def generate_story():
     theme = random.choice(THEMES)
-    prompt = f"""Tum ek Hindi horror kahani likhne wale ho YouTube Shorts (cartoon style video) ke liye.
-Theme: {theme}
+    prompt = f"""Tum ek achhe Hindi horror kahanikar ho. Ek poori, asli lagne wali kahani likho
+YouTube video ke liye (cartoon animation style). Idea: {theme}
 
-Rules:
-- Kahani poori ORIGINAL ho, Hindi (Devanagari) me, kul 110 se 140 shabd.
-- Kahani ko exactly 6 parts me baanto. Har part 2-3 chhote vaakya ka ho.
-- Pehle part me strong hook. Aakhri part me chhota twist ya darawna ending.
-- Narrator style ("main"), jaise koi sach me sunaa raha ho.
-- Koi graphic hinsa, khoon-kharaba ya gandi bhasha nahi. Darr suspense se aaye.
-- Chhote vaakya, bolne me aasan.
-- "character": mukhya patra ka ek English description (umar, kapde, baal), jo har image me same rahega.
-- Har part ka "image_prompt": English me us scene ka cartoon drawing description (kya dikh raha hai, jagah, mood). Isme koi text/likhawat nahi.
+KAHANI KE RULES:
+- Hindi (Devanagari) me, kul 240 se 300 shabd, exactly {SCENES} parts (scenes) me.
+- 2 se 4 alag-alag patra (jaise 2 dost, ek budhi dadi, ek anjaan aadmi). Naam asli bhartiya rakho.
+- Beech beech me patron ke chhote sanvaad ("...", usne kaha) daalo, taaki kahani zinda lage.
+- Structure: shuru me hook, phir mahaul banta hai, darr badhta hai, aur ant me ek chaunkane wala twist.
+- Asli zindagi jaisi baatein: jagah, mausam, awaazein, gandh, chhoti detail.
+- Koi graphic hinsa, khoon-kharaba ya gandi bhasha nahi. Darr suspense aur mahaul se aaye.
+- Vaakya chhote aur bolne me aasan hon.
 
-Sirf ek valid JSON do, aur kuch nahi:
+HAR PART ME:
+- "text": Hindi narration (2-4 vaakya).
+- "mood": inme se ek: calm, mysterious, tense, scared, shock, sad (isi se awaaz aur animation badlegi).
+- "characters": is scene me dikhne wale patron ke "id" (khali bhi ho sakta hai).
+- "image_prompt": English me scene ki cartoon drawing ka description (jagah, action, mood). Koi text/likhawat nahi.
+
+Sirf valid JSON do, aur kuch nahi:
 {{
   "title": "Hindi title, hook wala, 60 akshar se kam",
-  "character": "English character description",
-  "parts": [
-    {{"text": "Hindi part 1", "image_prompt": "English scene 1"}},
-    {{"text": "Hindi part 2", "image_prompt": "English scene 2"}}
-  ],
-  "keywords": ["5 English phrases stock video ke liye, dark horror mood"],
   "description": "2 line Hindi description",
-  "tags": ["8-12 tags, Hindi aur English mix, bina # ke"]
+  "tags": ["8-12 tags, Hindi aur English mix, bina # ke"],
+  "cast": [
+    {{"id": "reena", "look": "English me: umar, kapde, baal, ek khaas pehchaan"}}
+  ],
+  "parts": [
+    {{"text": "...", "mood": "calm", "characters": ["reena"], "image_prompt": "..."}}
+  ],
+  "keywords": ["5 English phrases stock video ke liye, dark horror mood"]
 }}"""
     for attempt in range(3):
         text = None
@@ -87,7 +104,7 @@ Sirf ek valid JSON do, aur kuch nahi:
                 json={"contents": [{"parts": [{"text": prompt}]}],
                       "generationConfig": {"temperature": 1.0,
                                            "responseMimeType": "application/json"}},
-                timeout=120)
+                timeout=180)
             if r.status_code == 200:
                 try:
                     text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
@@ -101,34 +118,83 @@ Sirf ek valid JSON do, aur kuch nahi:
         try:
             data = json.loads(text[text.index("{"): text.rindex("}") + 1])
             parts = [p for p in data["parts"] if p.get("text") and p.get("image_prompt")]
-            assert len(parts) >= 3 and data["title"]
+            assert len(parts) >= 5 and data["title"]
+            for p in parts:
+                if p.get("mood") not in MOOD:
+                    p["mood"] = "calm"
+                p.setdefault("characters", [])
             data["parts"] = parts
             data["story"] = " ".join(p["text"].strip() for p in parts)
+            data.setdefault("cast", [])
             data.setdefault("keywords", ["dark foggy forest night", "abandoned house dark"])
-            data.setdefault("character", "a young Indian person in simple clothes")
             return data
         except Exception as e:
             print("JSON parse fail, retry:", e)
     raise RuntimeError("Story generate nahi hui")
 
 
-# ---------------------------------------------------------------- 2. AWAAZ
-async def _edge(text, path):
+# ---------------------------------------------------------------- 2. AWAAZ (har scene alag mood me)
+async def _edge(text, rate, pitch, path):
     import edge_tts
-    await edge_tts.Communicate(text, VOICE, rate="-8%", pitch="-4Hz").save(path)
+    await edge_tts.Communicate(text, VOICE, rate=rate, pitch=pitch).save(path)
 
 
-def make_voice(text):
-    path = str(W / "voice.mp3")
+def tts_part(text, mood, path):
+    m = MOOD.get(mood, MOOD["calm"])
     try:
-        asyncio.run(_edge(text, path))
+        asyncio.run(_edge(text, m["rate"], m["pitch"], path))
         if os.path.getsize(path) < 1000:
             raise RuntimeError("empty audio")
     except Exception as e:
         print("edge-tts fail, gTTS fallback:", e)
         from gtts import gTTS
         gTTS(text, lang="hi").save(path)
-    return path
+
+
+def make_voice(parts):
+    """Har part ki awaaz alag banti hai, phir sab jud jaati hai.
+    Return: (voice.wav path, har part ka (start, awaaz_dur, pura_dur))"""
+    raws, pauses = [], []
+    for i, p in enumerate(parts):
+        mp3 = W / f"vp_{i}.mp3"
+        wav = W / f"vr_{i}.wav"
+        tts_part(p["text"], p["mood"], str(mp3))
+        run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp3),
+             "-ar", "44100", "-ac", "1", str(wav)])
+        raws.append(wav)
+        pauses.append(MOOD[p["mood"]]["pause"])
+    durs = [duration(w) for w in raws]
+
+    # Short video ki limit (3 min) ke andar rakhne ke liye zaroorat padne par thoda tez
+    budget = 176 - 2.5 - sum(pauses)
+    if sum(durs) > budget:
+        f = min(sum(durs) / budget, 1.3)
+        print(f"Awaaz {f:.2f}x tez ki ja rahi hai (length limit)")
+        for i, w in enumerate(raws):
+            fast = W / f"vf_{i}.wav"
+            run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(w),
+                 "-af", f"atempo={f:.3f}", str(fast)])
+            raws[i] = fast
+        durs = [duration(w) for w in raws]
+
+    padded = []
+    for i, w in enumerate(raws):
+        out = W / f"vpad_{i}.wav"
+        run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(w),
+             "-af", f"apad=pad_dur={pauses[i]}", str(out)])
+        padded.append(out)
+    lst = W / "alist.txt"
+    lst.write_text("\n".join(f"file '{p.name}'" for p in padded))
+    voice = W / "voice.wav"
+    run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
+         "-i", str(lst), "-c", "copy", str(voice)])
+
+    timeline, t = [], 0.7  # voice 0.7s late shuru hoti hai
+    for i in range(len(parts)):
+        full = durs[i] + pauses[i]
+        timeline.append((t, durs[i], full))
+        t += full
+    return str(voice), timeline
 
 
 # ---------------------------------------------------------------- 3. SUBTITLES
@@ -137,26 +203,39 @@ def srt_time(t):
     return f"{ms//3600000:02}:{ms//60000%60:02}:{ms//1000%60:02},{ms%1000:03}"
 
 
-def make_subs(story, dur, offset=0.7):
-    sentences = [s.strip() for s in re.split(r"[।.?!\n]+", story) if s.strip()]
-    chunks = []
-    for s in sentences:
-        words = s.split()
-        for i in range(0, len(words), 5):
-            chunks.append(" ".join(words[i:i + 5]))
-    total = sum(len(c) for c in chunks) or 1
-    t, lines = offset, []
-    for i, c in enumerate(chunks, 1):
-        d = dur * len(c) / total
-        lines.append(f"{i}\n{srt_time(t)} --> {srt_time(t + d)}\n{c}\n")
-        t += d
+def make_subs(parts, timeline):
+    lines, n = [], 1
+    for p, (start, adur, _) in zip(parts, timeline):
+        sentences = [s.strip() for s in re.split(r"[।.?!\n]+", p["text"]) if s.strip()]
+        chunks = []
+        for s in sentences:
+            words = s.split()
+            for i in range(0, len(words), 5):
+                chunks.append(" ".join(words[i:i + 5]))
+        total = sum(len(c) for c in chunks) or 1
+        t = start
+        for c in chunks:
+            d = adur * len(c) / total
+            lines.append(f"{n}\n{srt_time(t)} --> {srt_time(t + d)}\n{c}\n")
+            n += 1
+            t += d
     (W / "subs.srt").write_text("\n".join(lines), encoding="utf-8")
 
 
-# ---------------------------------------------------------------- 4A. CARTOON VISUALS
+# ---------------------------------------------------------------- 4A. CARTOON VISUALS + ANIMATION
+def scene_prompt(part, cast):
+    looks = []
+    for cid in part.get("characters", []):
+        for c in cast:
+            if c.get("id") == cid and c.get("look"):
+                looks.append(f"{cid}: {c['look']}")
+    chars = (" Characters: " + "; ".join(looks) + ".") if looks else ""
+    return f"{part['image_prompt']}.{chars}"
+
+
 def gen_image(prompt, path, seed):
-    full = f"{STYLE}. {prompt}"
-    q = quote(full[:900])
+    full = f"{prompt} {STYLE}"
+    q = quote(full[:1100])
     params = {"width": 720, "height": 1280, "model": "flux",
               "seed": seed, "nologo": "true"}
     if POLL_KEY:
@@ -178,13 +257,12 @@ def gen_image(prompt, path, seed):
     return False
 
 
-def fetch_cartoon_images(parts, character):
-    seed0 = random.randint(1, 10**6)
+def fetch_cartoon_images(parts, cast):
+    seed0 = random.randint(1, 10**6)  # same seed = style zyada milta-julta
     imgs = []
     for i, p in enumerate(parts):
         path = W / f"img_{i}.jpg"
-        prompt = f"{character}. Scene: {p['image_prompt']}"
-        ok = gen_image(prompt, path, seed0)
+        ok = gen_image(scene_prompt(p, cast), path, seed0)
         imgs.append(path if ok else None)
         print(f"Image {i+1}/{len(parts)}:", "ok" if ok else "FAIL")
         # bina key ke Pollinations 15 sec me 1 request allow karta hai
@@ -192,7 +270,6 @@ def fetch_cartoon_images(parts, character):
     good = [x for x in imgs if x]
     if not good:
         return []
-    # fail hui image ki jagah paas wali image use karo
     last = good[0]
     for i in range(len(imgs)):
         if imgs[i]:
@@ -202,43 +279,58 @@ def fetch_cartoon_images(parts, character):
     return imgs
 
 
-def build_cartoon_track(images, durs):
-    segs = []
-    for i, (img, d) in enumerate(zip(images, durs)):
-        frames = max(int(d * 30), 30)
-        step = 0.2 / frames
-        kind = i % 3
-        if kind == 0:   # dheere zoom in
+def motion(mood, frames, idx):
+    """Mood ke hisaab se camera animation: (zoompan expression, extra filter)"""
+    if mood in ("scared", "shock"):
+        step = 0.35 / frames
+        zp = (f"z='min(zoom+{step:.6f},1.35)':"
+              f"x='iw/2-(iw/zoom/2)+10*sin(on*1.9)':y='ih/2-(ih/zoom/2)+10*cos(on*2.3)'")
+        extra = "eq=brightness='if(lt(t,0.18),0.45,-0.04)':eval=frame"  # bijli ki chamak
+    elif mood == "tense":
+        step = 0.28 / frames
+        zp = (f"z='min(zoom+{step:.6f},1.3)':"
+              f"x='iw/2-(iw/zoom/2)+4*sin(on*1.1)':y='ih/2-(ih/zoom/2)+4*cos(on*1.3)'")
+        extra = "eq=brightness='-0.05+0.025*sin(t*11)':eval=frame"  # jhilmilati roshni
+    elif mood in ("mysterious", "sad"):
+        if idx % 2 == 0:
+            zp = f"z='1.2':x='(iw-iw/zoom)*on/{frames}':y='ih/2-(ih/zoom/2)'"
+        else:
+            zp = f"z='1.2':x='(iw-iw/zoom)*(1-on/{frames})':y='ih/2-(ih/zoom/2)'"
+        extra = "eq=brightness=-0.05"
+    else:  # calm
+        step = 0.18 / frames
+        if idx % 2 == 0:
             zp = (f"z='min(zoom+{step:.6f},1.2)':x='iw/2-(iw/zoom/2)':"
                   f"y='ih/2-(ih/zoom/2)'")
-        elif kind == 1:  # zoom out
+        else:
             zp = (f"z='if(lte(on,1),1.2,max(zoom-{step:.6f},1.0))':"
                   f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'")
-        else:            # side pan
-            zp = (f"z='1.15':x='(iw-iw/zoom)*on/{frames}':"
-                  f"y='ih/2-(ih/zoom/2)'")
+        extra = "eq=brightness=-0.03"
+    return zp, extra
+
+
+def build_cartoon_track(images, parts, durs):
+    segs = []
+    for i, (img, p, d) in enumerate(zip(images, parts, durs)):
+        frames = max(int(d * 30), 30)
+        zp, extra = motion(p["mood"], frames, i)
+        fd = min(0.25, d / 4)
         vf = (f"scale=1620:2880:flags=lanczos,"
               f"zoompan={zp}:d={frames}:s=1080x1920:fps=30,"
-              f"eq=brightness=-0.04:contrast=1.08,vignette=PI/4,format=yuv420p")
+              f"{extra},eq=contrast=1.08,"
+              f"fade=t=in:st=0:d={fd:.2f},fade=t=out:st={d-fd:.2f}:d={fd:.2f},"
+              f"vignette=PI/4,format=yuv420p")
         out = W / f"seg_{i}.mp4"
-        run(["ffmpeg", "-y", "-i", str(img), "-vf", vf, "-frames:v", str(frames),
-             "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", str(out)])
+        run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(img), "-vf", vf,
+             "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast",
+             "-crf", "22", str(out)])
         segs.append(out)
     lst = W / "list.txt"
     lst.write_text("\n".join(f"file '{s.name}'" for s in segs))
     raw = W / "video_raw.mp4"
-    run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst),
-         "-c", "copy", str(raw)])
+    run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
+         "-i", str(lst), "-c", "copy", str(raw)])
     return raw
-
-
-def part_durations(parts, vdur):
-    lens = [max(len(p["text"]), 1) for p in parts]
-    tot = sum(lens)
-    durs = [vdur * l / tot for l in lens]
-    durs[0] += 0.7   # shuru ki khamoshi (voice 0.7s late shuru hoti hai)
-    durs[-1] += 1.8  # ant ki khamoshi
-    return durs
 
 
 # ---------------------------------------------------------------- 4B. STOCK VISUALS (fallback)
@@ -430,18 +522,22 @@ if __name__ == "__main__":
     data = generate_story()
     (OUT / "story.json").write_text(json.dumps(data, ensure_ascii=False, indent=2),
                                     encoding="utf-8")
-    print("Title:", data["title"])
+    print("Title:", data["title"], "| scenes:", len(data["parts"]))
 
-    voice = make_voice(data["story"])
-    vdur = duration(voice)
-    total = vdur + 2.5  # shuru me 0.7s, ant me 1.8s khamoshi
-    make_subs(data["story"], vdur)
+    voice, timeline = make_voice(data["parts"])
+    make_subs(data["parts"], timeline)
+    # video ka total = shuru 0.7s + sab parts + ant 1.8s
+    total = timeline[-1][0] + timeline[-1][2] + 1.8
+    print(f"Total length: {total:.1f}s")
 
     raw = None
     if VISUAL_MODE == "cartoon":
-        images = fetch_cartoon_images(data["parts"], data["character"])
+        images = fetch_cartoon_images(data["parts"], data["cast"])
         if images:
-            raw = build_cartoon_track(images, part_durations(data["parts"], vdur))
+            durs = [t[2] for t in timeline]
+            durs[0] += 0.7
+            durs[-1] += 1.8
+            raw = build_cartoon_track(images, data["parts"], durs)
         else:
             print("Cartoon images nahi bani, stock video fallback use ho raha hai")
     if raw is None:

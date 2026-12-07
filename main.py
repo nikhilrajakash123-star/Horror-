@@ -1,4 +1,4 @@
-import os, json, random, re, math, subprocess, asyncio, glob, pathlib, time
+import os, json, random, re, math, subprocess, asyncio, glob, pathlib, time, base64
 from urllib.parse import quote
 import requests
 
@@ -14,7 +14,6 @@ MODELS = [m for m in [os.environ.get("GEMINI_MODEL"), "gemini-3.5-flash-lite",
                       "gemini-3.8-flash", "gemini-3.5-flash"] if m]
 UPLOAD = os.environ.get("UPLOAD", "false").lower() == "true"
 PRIVACY = os.environ.get("PRIVACY", "private")  # private / unlisted / public
-VOICE = os.environ.get("VOICE", "hi-IN-SwaraNeural")  # meethi ladki ki awaaz
 SCENES = int(os.environ.get("SCENES", "10"))
 VISUAL_MODE = os.environ.get("VISUAL_MODE", "cartoon")  # cartoon / stock
 
@@ -31,6 +30,63 @@ MOOD = {
     "shock":      dict(rate="-14%", pitch="-5Hz", pause=0.80),
     "sad":        dict(rate="-14%", pitch="-1Hz", pause=0.50),
 }
+
+
+TTS_VOICE = os.environ.get("TTS_VOICE", "Leda")  # Gemini TTS: Leda (youthful), Aoede, Kore, Zephyr...
+USE_GEMINI_TTS = os.environ.get("USE_GEMINI_TTS", "1") == "1"
+TTS_MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
+
+# Gemini TTS ko batane ke liye: har mood me kaise bolna hai
+TTS_STYLE = {
+    "calm": "soft, sweet young girl telling a spooky story slowly in a warm, gentle voice",
+    "mysterious": "hushed, slow, mysterious whisper, drawing the listener closer",
+    "tense": "low, trembling voice, slow, dread building, short breathless pauses",
+    "scared": "frightened and breathless, whispering urgently, voice shaking with fear",
+    "shock": "a sudden gasp, then a cold, slow, chilling whisper",
+    "sad": "heavy, sorrowful, faint and slow, almost crying",
+}
+
+# Narrator ki awaaz par mood ke hisaab se echo/dar wala asar (ffmpeg)
+MOOD_FX = {
+    "calm": "aecho=0.8:0.6:45:0.12",
+    "mysterious": "aecho=0.8:0.7:70|140:0.22|0.12",
+    "tense": "lowpass=f=7500,aecho=0.8:0.7:60|120:0.22|0.12",
+    "scared": "highpass=f=120,aecho=0.8:0.7:55:0.18",
+    "shock": "lowpass=f=6500,aecho=0.8:0.8:300|600:0.35|0.2",
+    "sad": "lowpass=f=7500,aecho=0.8:0.7:90:0.2",
+}
+
+# ---- Sound effects (sab ffmpeg se banti hain, koi download nahi)
+# name: (source, filter chain, default length, volume)
+SFX = {
+    "wind":      ("anoisesrc=color=pink:amplitude=0.7:d={D}", "highpass=f=60,lowpass=f=850,tremolo=f=0.2:d=0.9,volume=1.4", 6, 0.5),
+    "crickets":  ("aevalsrc='0.5*sin(2*PI*4300*t)*gt(sin(2*PI*14*t),0.35)*(0.6+0.4*sin(2*PI*0.5*t))':d={D}:s=44100", "lowpass=f=6000", 6, 0.35),
+    "rain":      ("anoisesrc=color=white:amplitude=0.5:d={D}", "highpass=f=1200,lowpass=f=9000", 6, 0.45),
+    "hum":       ("anoisesrc=color=brown:amplitude=0.3:d={D}", "lowpass=f=180", 6, 0.8),
+    "clock":     ("aevalsrc='0.7*sin(2*PI*1700*t)*exp(-90*mod(t,1))':d={D}:s=44100", "volume=1", 6, 0.35),
+    "heartbeat": ("aevalsrc='0.9*sin(2*PI*52*t)*(exp(-22*mod(t,0.9))+0.7*exp(-26*abs(mod(t,0.9)-0.3))*gt(mod(t,0.9),0.28))':d={D}:s=44100", "volume=1", 6, 0.95),
+    "knock":     ("aevalsrc='0.9*sin(2*PI*110*t)*exp(-35*mod(t,0.28))*lt(t,0.9)':d={D}:s=44100", "volume=1", 1.0, 0.95),
+    "footsteps": ("aevalsrc='0.8*sin(2*PI*70*t)*exp(-30*mod(t,0.6))+0.25*(random(0)-0.5)*exp(-60*mod(t,0.6))':d={D}:s=44100", "lowpass=f=600", 4, 0.8),
+    "creak":     ("aevalsrc='0.5*sin(2*PI*(250+90*sin(2*PI*5*t)+100*t)*t)*exp(-1.1*t)':d={D}:s=44100", "lowpass=f=2500,aecho=0.8:0.6:80:0.3", 2.2, 0.7),
+    "whisper":   ("anoisesrc=color=white:amplitude=0.8:d={D}", "highpass=f=1800,lowpass=f=6500,tremolo=f=6:d=1,tremolo=f=0.7:d=0.9", 4, 0.45),
+    "breath":    ("anoisesrc=color=pink:amplitude=0.8:d={D}", "bandpass=f=900:width_type=h:w=800,tremolo=f=0.35:d=1", 4, 0.6),
+    "thunder":   ("anoisesrc=color=brown:amplitude=0.9:d={D}", "lowpass=f=140,afade=t=out:st=0.3:d=2.5,volume=2", 3, 1.0),
+    "stinger":   ("aevalsrc='(0.6*sin(2*PI*110*t)+0.6*sin(2*PI*116.5*t)+0.5*sin(2*PI*233*t)+0.3*sin(2*PI*880*t)+0.3*sin(2*PI*932*t))*exp(-2.5*t)':d={D}:s=44100", "aecho=0.8:0.8:90|230:0.5|0.3", 2.5, 0.9),
+    "slam":      ("aevalsrc='(0.9*sin(2*PI*60*t)+0.4*(random(0)-0.5))*exp(-9*t)':d={D}:s=44100", "lowpass=f=900,aecho=0.8:0.6:120:0.3", 1.5, 1.0),
+    "bell":      ("aevalsrc='(0.6*sin(2*PI*440*t)+0.4*sin(2*PI*1108*t)+0.3*sin(2*PI*1760*t))*exp(-1.3*t)':d={D}:s=44100", "aecho=0.8:0.7:200:0.3", 4, 0.6),
+    "drip":      ("aevalsrc='0.6*sin(2*PI*1500*t)*exp(-60*mod(t,1.3))':d={D}:s=44100", "aecho=0.8:0.6:150:0.4", 5, 0.5),
+    "swell":     ("aevalsrc='0.4*sin(2*PI*80*t)+0.4*sin(2*PI*84.5*t)':d={D}:s=44100", "afade=t=in:d={D}", 4, 0.7),
+}
+AMBIENCE = {
+    "night": ["wind", "crickets"],
+    "indoor": ["hum", "clock"],
+    "rain": ["rain", "wind"],
+    "forest": ["wind", "crickets"],
+    "wind": ["wind"],
+    "silence": [],
+    "none": ["hum"],
+}
+FLASH_CUES = ("thunder", "stinger", "slam")
 
 THEMES = [
     "purani haveli me raat ka ek ajeeb waqya",
@@ -63,23 +119,28 @@ def duration(path):
 # ---------------------------------------------------------------- 1. KAHANI
 def generate_story():
     theme = random.choice(THEMES)
-    prompt = f"""Tum ek achhe Hindi horror kahanikar ho. Ek poori, asli lagne wali kahani likho
-YouTube video ke liye (cartoon animation style). Idea: {theme}
+    prompt = f"""Tum ek mahir Hindi horror kahanikar ho, jaise 'Bhoot FM' ya raat ko dadi-nani se suni kahaniyan.
+Ek poori kahani likho jo bol kar sunayi jaayegi. Narrator ek meethi ladki hai jo dheemi awaaz me suna rahi hai.
+Idea: {theme}
 
 KAHANI KE RULES:
-- Hindi (Devanagari) me, kul 240 se 300 shabd, exactly {SCENES} parts (scenes) me.
-- 2 se 4 alag-alag patra (jaise 2 dost, ek budhi dadi, ek anjaan aadmi). Naam asli bhartiya rakho.
-- Beech beech me patron ke chhote sanvaad ("...", usne kaha) daalo, taaki kahani zinda lage.
-- Structure: shuru me hook, phir mahaul banta hai, darr badhta hai, aur ant me ek chaunkane wala twist.
-- Asli zindagi jaisi baatein: jagah, mausam, awaazein, gandh, chhoti detail.
-- Koi graphic hinsa, khoon-kharaba ya gandi bhasha nahi. Darr suspense aur mahaul se aaye.
-- Vaakya chhote aur bolne me aasan hon.
+- Hindi (Devanagari) me, kul 260 se 330 shabd, exactly {SCENES} parts (scenes) me.
+- Sunane wala andaaz: "दोस्तों...", "सुनो...", chhote tute hue vaakya, sawaal, "..." se ruk, dohrav se darr badhana.
+- Asli jagah aur samay (jaise "मंडला के पास का एक गाँव, बरसात की रात"), asli cheezein (lalten, purani almari, kuyein ki rassi).
+- 2 se 4 patra, asli bhartiya naam, beech me unke chhote sanvaad ("...", usne kaha).
+- Structure: shuru me normal zindagi, phir ek chhoti galat baat, phir teen baar badhta darr, phir charam,
+  phir ek twist jo poori kahani ka matlab badal de, aur aakhri me ek thandi si chhoti line jo dimaag me atak jaye.
+- Darr awaaz, khamoshi, thand, gandh, parchhai se banao. Koi graphic hinsa, khoon-kharaba ya gandi bhasha nahi.
+- Chaunkane wale pal se pehle ek vaakya ki khamoshi ya dheemi awaaz rakho.
 
 HAR PART ME:
 - "text": Hindi narration (2-4 vaakya).
-- "mood": inme se ek: calm, mysterious, tense, scared, shock, sad (isi se awaaz aur animation badlegi).
-- "characters": is scene me dikhne wale patron ke "id" (khali bhi ho sakta hai).
-- "image_prompt": English me scene ki cartoon drawing ka description (jagah, action, mood). Koi text/likhawat nahi.
+- "mood": calm, mysterious, tense, scared, shock, sad me se ek (isi se awaaz aur animation badlegi).
+- "characters": is scene ke patron ke "id" (khali bhi ho sakta hai).
+- "image_prompt": English me cartoon drawing ka scene description (jagah, action, mood). Koi text nahi.
+- "ambience": night, indoor, rain, forest, wind, silence me se ek (silence tab jab jump-scare aane wala ho).
+- "sfx": 0 se 2 awaazein, har ek {{"name": ..., "at": 0 se 1}} (0 = scene ki shuruaat, 1 = ant).
+  name inme se: heartbeat, knock, footsteps, creak, whisper, breath, thunder, stinger, slam, bell, drip, swell.
 
 Sirf valid JSON do, aur kuch nahi:
 {{
@@ -90,7 +151,8 @@ Sirf valid JSON do, aur kuch nahi:
     {{"id": "reena", "look": "English me: umar, kapde, baal, ek khaas pehchaan"}}
   ],
   "parts": [
-    {{"text": "...", "mood": "calm", "characters": ["reena"], "image_prompt": "..."}}
+    {{"text": "...", "mood": "calm", "characters": ["reena"], "image_prompt": "...",
+      "ambience": "night", "sfx": [{{"name": "knock", "at": 0.5}}]}}
   ],
   "keywords": ["5 English phrases stock video ke liye, dark horror mood"]
 }}"""
@@ -123,6 +185,16 @@ Sirf valid JSON do, aur kuch nahi:
                 if p.get("mood") not in MOOD:
                     p["mood"] = "calm"
                 p.setdefault("characters", [])
+                if p.get("ambience") not in AMBIENCE:
+                    p["ambience"] = "night"
+                cues = []
+                for c in p.get("sfx") or []:
+                    try:
+                        if c["name"] in SFX and c["name"] not in ("wind", "crickets", "rain", "hum", "clock"):
+                            cues.append({"name": c["name"], "at": min(max(float(c.get("at", 0.5)), 0), 1)})
+                    except Exception:
+                        pass
+                p["sfx"] = cues[:2]
             data["parts"] = parts
             data["story"] = " ".join(p["text"].strip() for p in parts)
             data.setdefault("cast", [])
@@ -134,21 +206,79 @@ Sirf valid JSON do, aur kuch nahi:
 
 
 # ---------------------------------------------------------------- 2. AWAAZ (har scene alag mood me)
+_gemini_tts_ok = [USE_GEMINI_TTS]
+
+
+def gemini_tts(text, mood, out_wav):
+    """Gemini TTS: style prompt ke saath, emotion wali awaaz. True = ban gayi."""
+    style = TTS_STYLE.get(mood, TTS_STYLE["calm"])
+    body = {
+        "contents": [{"role": "user",
+                      "parts": [{"text": text, "speechMetadata": {"style": style}}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {"voiceConfig": {"voice": TTS_VOICE}}},
+    }
+    for model in TTS_MODELS:
+        for attempt in range(2):
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    headers={"x-goog-api-key": GEMINI_KEY,
+                             "content-type": "application/json"},
+                    json=body, timeout=180)
+            except Exception as e:
+                print("tts error:", e)
+                break
+            if r.status_code == 429:
+                print(model, "rate limit, 30s ruk raha hoon")
+                time.sleep(30)
+                continue
+            if r.status_code != 200:
+                print(model, "tts", r.status_code, r.text[:200])
+                break
+            try:
+                inline = r.json()["candidates"][0]["content"]["parts"][0]
+                inline = inline.get("inlineData") or inline.get("inline_data")
+                mime = (inline.get("mimeType") or inline.get("mime_type") or "").lower()
+                raw = base64.b64decode(inline["data"])
+                tmp = W / "tts_raw.bin"
+                tmp.write_bytes(raw)
+                if "wav" in mime:
+                    run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(tmp),
+                         "-ar", "44100", "-ac", "1", str(out_wav)])
+                else:  # raw PCM (audio/L16;rate=24000)
+                    m = re.search(r"rate=(\d+)", mime)
+                    rate = m.group(1) if m else "24000"
+                    run(["ffmpeg", "-y", "-loglevel", "error", "-f", "s16le",
+                         "-ar", rate, "-ac", "1", "-i", str(tmp),
+                         "-ar", "44100", str(out_wav)])
+                if duration(out_wav) > 0.5:
+                    return True
+            except Exception as e:
+                print(model, "tts parse fail:", e)
+            break
+    return False
+
+
 async def _edge(text, rate, pitch, path):
     import edge_tts
-    await edge_tts.Communicate(text, VOICE, rate=rate, pitch=pitch).save(path)
+    await edge_tts.Communicate(text, "hi-IN-SwaraNeural", rate=rate, pitch=pitch).save(path)
 
 
-def tts_part(text, mood, path):
+def edge_or_gtts(text, mood, out_wav):
     m = MOOD.get(mood, MOOD["calm"])
+    mp3 = str(W / "tts_fallback.mp3")
     try:
-        asyncio.run(_edge(text, m["rate"], m["pitch"], path))
-        if os.path.getsize(path) < 1000:
+        asyncio.run(_edge(text, m["rate"], m["pitch"], mp3))
+        if os.path.getsize(mp3) < 1000:
             raise RuntimeError("empty audio")
     except Exception as e:
         print("edge-tts fail, gTTS fallback:", e)
         from gtts import gTTS
-        gTTS(text, lang="hi").save(path)
+        gTTS(text, lang="hi").save(mp3)
+    run(["ffmpeg", "-y", "-loglevel", "error", "-i", mp3,
+         "-ar", "44100", "-ac", "1", str(out_wav)])
 
 
 def make_voice(parts):
@@ -156,11 +286,18 @@ def make_voice(parts):
     Return: (voice.wav path, har part ka (start, awaaz_dur, pura_dur))"""
     raws, pauses = [], []
     for i, p in enumerate(parts):
-        mp3 = W / f"vp_{i}.mp3"
         wav = W / f"vr_{i}.wav"
-        tts_part(p["text"], p["mood"], str(mp3))
-        run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp3),
-             "-ar", "44100", "-ac", "1", str(wav)])
+        ok = False
+        if _gemini_tts_ok[0]:
+            ok = gemini_tts(p["text"], p["mood"], wav)
+            if not ok:
+                print(f"Part {i+1}: Gemini TTS nahi chali, Edge awaaz use ho rahi hai")
+                _gemini_tts_ok[0] = False  # baaki parts me time waste na ho
+            else:
+                print(f"Part {i+1}: Gemini TTS ok ({p['mood']})")
+                time.sleep(6)
+        if not ok:
+            edge_or_gtts(p["text"], p["mood"], wav)
         raws.append(wav)
         pauses.append(MOOD[p["mood"]]["pause"])
     durs = [duration(w) for w in raws]
@@ -180,8 +317,10 @@ def make_voice(parts):
     padded = []
     for i, w in enumerate(raws):
         out = W / f"vpad_{i}.wav"
+        fx = MOOD_FX.get(parts[i]["mood"], MOOD_FX["calm"])
         run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(w),
-             "-af", f"apad=pad_dur={pauses[i]}", str(out)])
+             "-af", f"apad=pad_dur={pauses[i]},{fx},alimiter=limit=0.95",
+             "-ar", "44100", "-ac", "1", str(out)])
         padded.append(out)
     lst = W / "alist.txt"
     lst.write_text("\n".join(f"file '{p.name}'" for p in padded))
@@ -279,52 +418,56 @@ def fetch_cartoon_images(parts, cast):
     return imgs
 
 
-def motion(mood, frames, idx):
-    """Mood ke hisaab se camera animation: (zoompan expression, extra filter)"""
-    if mood in ("scared", "shock"):
-        step = 0.35 / frames
-        zp = (f"z='min(zoom+{step:.6f},1.35)':"
-              f"x='iw/2-(iw/zoom/2)+10*sin(on*1.9)':y='ih/2-(ih/zoom/2)+10*cos(on*2.3)'")
-        extra = "eq=brightness='if(lt(t,0.18),0.45,-0.04)':eval=frame"  # bijli ki chamak
-    elif mood == "tense":
-        step = 0.28 / frames
-        zp = (f"z='min(zoom+{step:.6f},1.3)':"
-              f"x='iw/2-(iw/zoom/2)+4*sin(on*1.1)':y='ih/2-(ih/zoom/2)+4*cos(on*1.3)'")
-        extra = "eq=brightness='-0.05+0.025*sin(t*11)':eval=frame"  # jhilmilati roshni
-    elif mood in ("mysterious", "sad"):
-        if idx % 2 == 0:
-            zp = f"z='1.2':x='(iw-iw/zoom)*on/{frames}':y='ih/2-(ih/zoom/2)'"
-        else:
-            zp = f"z='1.2':x='(iw-iw/zoom)*(1-on/{frames})':y='ih/2-(ih/zoom/2)'"
-        extra = "eq=brightness=-0.05"
-    else:  # calm
-        step = 0.18 / frames
-        if idx % 2 == 0:
-            zp = (f"z='min(zoom+{step:.6f},1.2)':x='iw/2-(iw/zoom/2)':"
-                  f"y='ih/2-(ih/zoom/2)'")
-        else:
-            zp = (f"z='if(lte(on,1),1.2,max(zoom-{step:.6f},1.0))':"
-                  f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'")
-        extra = "eq=brightness=-0.03"
-    return zp, extra
+FOCI = [(0.5, 0.45), (0.25, 0.35), (0.75, 0.4), (0.5, 0.8), (0.3, 0.65), (0.7, 0.65)]
+
+
+def shot_motion(mood, frames, scene_idx, k):
+    """Ek shot ka camera: kisi khaas point (chehra/cheez) par zoom, pull-out ya drift."""
+    fx, fy = FOCI[(scene_idx * 2 + k) % len(FOCI)]
+    intense = mood in ("scared", "shock")
+    zmax = 1.5 if intense else 1.38 if mood == "tense" else 1.28
+    step = (zmax - 1.0) / frames
+    amp = 9 if intense else 4 if mood == "tense" else 0
+    shake = (f"+{amp}*sin(on*1.9)", f"+{amp}*cos(on*2.3)") if amp else ("", "")
+    mode = (scene_idx + k) % 3
+    if mode == 0:     # focus point par zoom in
+        z = f"min(zoom+{step:.6f},{zmax})"
+        x = f"(iw-iw/zoom)*{fx}{shake[0]}"
+        y = f"(ih-ih/zoom)*{fy}{shake[1]}"
+    elif mode == 1:   # focus point se pull out
+        z = f"if(lte(on,1),{zmax},max(zoom-{step:.6f},1.0))"
+        x = f"(iw-iw/zoom)*{fx}{shake[0]}"
+        y = f"(ih-ih/zoom)*{fy}{shake[1]}"
+    else:             # side drift
+        z = "1.22"
+        x = f"(iw-iw/zoom)*(on/{frames})" if (scene_idx + k) % 2 == 0 else f"(iw-iw/zoom)*(1-on/{frames})"
+        y = f"(ih-ih/zoom)*{fy}{shake[1]}"
+    return f"z='{z}':x='{x}':y='{y}'"
 
 
 def build_cartoon_track(images, parts, durs):
+    """Har scene ko 4 sec ke chhote shots me todta hai (alag alag camera angle = cuts)."""
     segs = []
     for i, (img, p, d) in enumerate(zip(images, parts, durs)):
-        frames = max(int(d * 30), 30)
-        zp, extra = motion(p["mood"], frames, i)
-        fd = min(0.25, d / 4)
-        vf = (f"scale=1620:2880:flags=lanczos,"
-              f"zoompan={zp}:d={frames}:s=1080x1920:fps=30,"
-              f"{extra},eq=contrast=1.08,"
-              f"fade=t=in:st=0:d={fd:.2f},fade=t=out:st={d-fd:.2f}:d={fd:.2f},"
-              f"vignette=PI/4,format=yuv420p")
-        out = W / f"seg_{i}.mp4"
-        run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(img), "-vf", vf,
-             "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast",
-             "-crf", "22", str(out)])
-        segs.append(out)
+        n = max(1, round(d / 4.0))
+        sd = d / n
+        for k in range(n):
+            frames = max(int(sd * 30), 30)
+            zp = shot_motion(p["mood"], frames, i, k)
+            fades = ""
+            if k == 0:
+                fades += "fade=t=in:st=0:d=0.25,"
+            if k == n - 1:
+                fades += f"fade=t=out:st={sd-0.25:.2f}:d=0.25,"
+            vf = (f"scale=1620:2880:flags=lanczos,"
+                  f"zoompan={zp}:d={frames}:s=1080x1920:fps=30,"
+                  f"eq=contrast=1.08:brightness=-0.03,{fades}"
+                  f"vignette=PI/4,format=yuv420p")
+            out = W / f"seg_{i}_{k}.mp4"
+            run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(img), "-vf", vf,
+                 "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast",
+                 "-crf", "22", str(out)])
+            segs.append(out)
     lst = W / "list.txt"
     lst.write_text("\n".join(f"file '{s.name}'" for s in segs))
     raw = W / "video_raw.mp4"
@@ -434,13 +577,79 @@ def build_video_track(clips, total):
     return raw
 
 
-# ---------------------------------------------------------------- 5. MUSIC
+# ---------------------------------------------------------------- 5. SOUND DESIGN (ambience + SFX)
+def scene_audio(i, d, part, lead, adur, out):
+    """Ek scene ki awaazein: ambience + sfx cues. Return: (flash_times_in_scene,)"""
+    comps = [(n, 0, SFX[n][3] * (0.15 if part["ambience"] == "silence" else 1.0))
+             for n in AMBIENCE.get(part["ambience"], [])]
+    if part["ambience"] == "silence":
+        comps = [("hum", 0, 0.12)]
+    cues = list(part["sfx"])
+    # zaroori awaazein khud jod do
+    names = [c["name"] for c in cues]
+    if part["mood"] == "shock" and not any(n in FLASH_CUES for n in names):
+        cues.append({"name": "stinger", "at": 0.0})
+    if part["mood"] in ("tense", "scared") and "heartbeat" not in names and len(cues) < 3:
+        cues.append({"name": "heartbeat", "at": 0.0})
+    flashes = []
+    inputs, chains = [], []
+    k = 0
+    for name, delay, vol in comps:
+        src, af, _, _ = SFX[name]
+        inputs += ["-f", "lavfi", "-i", src.format(D=f"{d:.2f}")]
+        chains.append(f"[{k}:a]{af.format(D=f'{d:.2f}')},volume={vol}[a{k}]")
+        k += 1
+    for c in cues:
+        name = c["name"]
+        src, af, clen, vol = SFX[name]
+        start = lead + c["at"] * adur
+        length = min(clen, max(0.5, d - start))
+        inputs += ["-f", "lavfi", "-i", src.format(D=f"{length:.2f}")]
+        ms = int(start * 1000)
+        chains.append(f"[{k}:a]{af.format(D=f'{length:.2f}')},adelay={ms}|{ms},volume={vol}[a{k}]")
+        if name in FLASH_CUES:
+            flashes.append(start)
+        k += 1
+    if k == 0:
+        inputs += ["-f", "lavfi", "-i", f"anullsrc=r=44100:cl=mono:d={d:.2f}"]
+        chains.append("[0:a]volume=0[a0]")
+        k = 1
+    mix = "".join(f"[a{j}]" for j in range(k))
+    graph = (";".join(chains) + f";{mix}amix=inputs={k}:normalize=0:duration=longest,"
+             f"apad=whole_dur={d:.3f},atrim=0:{d:.3f},"
+             f"afade=t=in:d=0.2,afade=t=out:st={max(d-0.2,0):.3f}:d=0.2[out]")
+    run(["ffmpeg", "-y", "-loglevel", "error", *inputs, "-filter_complex", graph,
+         "-map", "[out]", "-ar", "44100", "-ac", "2", str(out)])
+    return flashes
+
+
+def build_sfx_track(parts, timeline, durs):
+    """Sab scenes ki awaazein jod kar ek track. Return: (path, flash_times, rain_spans)"""
+    files, flashes, rain = [], [], []
+    gstart = 0.0
+    for i, (p, d) in enumerate(zip(parts, durs)):
+        out = W / f"sfx_{i}.wav"
+        lead = 0.7 if i == 0 else 0.0
+        fl = scene_audio(i, d, p, lead, timeline[i][1], out)
+        flashes += [gstart + t for t in fl]
+        if p["ambience"] == "rain":
+            rain.append((gstart, gstart + d))
+        files.append(out)
+        gstart += d
+    lst = W / "slist.txt"
+    lst.write_text("\n".join(f"file '{f.name}'" for f in files))
+    track = W / "sfx_track.wav"
+    run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
+         "-i", str(lst), "-c", "copy", str(track)])
+    return str(track), flashes, rain
+
+
 def get_music(total):
     mp3s = glob.glob("music/*.mp3")
     if mp3s:
         return random.choice(mp3s)
     out = W / "drone.wav"
-    run(["ffmpeg", "-y",
+    run(["ffmpeg", "-y", "-loglevel", "error",
          "-f", "lavfi", "-i", f"sine=frequency=55:duration={total}",
          "-f", "lavfi", "-i", f"anoisesrc=color=brown:amplitude=0.4:duration={total}",
          "-f", "lavfi", "-i", f"sine=frequency=82:duration={total}",
@@ -452,19 +661,41 @@ def get_music(total):
     return str(out)
 
 
-# ---------------------------------------------------------------- 6. FINAL
-def final_video(raw, voice, music, total):
+# ---------------------------------------------------------------- 6. FINAL (overlays: kohra, baarish, bijli)
+def final_video(raw, voice, sfx_track, music, total, flashes=(), rain=()):
     style = ("FontName=Noto Sans Devanagari,FontSize=20,Bold=1,"
              "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
              "Outline=2,Alignment=2,MarginV=90")
-    fc = (f"[0:v]subtitles={W}/subs.srt:force_style='{style}'[v];"
-          f"[1:a]adelay=700|700,volume=1.4[vo];"
-          f"[2:a]volume=0.18,afade=t=in:d=2,afade=t=out:st={total-2:.2f}:d=2[m];"
-          f"[vo][m]amix=inputs=2:duration=longest:normalize=0[a]")
+    flash_expr = "+".join(f"if(between(t,{t:.2f},{t+0.14:.2f}),0.55,0)" for t in flashes) or "0"
+    fog = (f"color=c=0x808080:s=135x240:r=15:d={total:.2f},noise=alls=100:allf=u,"
+           f"format=gray,gblur=sigma=3,eq=contrast=14:brightness=-0.3,"
+           f"scroll=horizontal=0.004:vertical=0.0015,scale=1080:1920:flags=bicubic,"
+           f"format=gbrp")
+    inputs = ["-i", str(raw), "-i", voice, "-i", sfx_track,
+              "-stream_loop", "-1", "-i", music,
+              "-f", "lavfi", "-i", fog]
+    vg = (f"[0:v]noise=alls=6:allf=t,"
+          f"eq=brightness='0.012*sin(t*31)+{flash_expr}':eval=frame,format=gbrp[v0];"
+          f"[v0][4:v]blend=all_mode=screen:all_opacity=0.35:shortest=1[v1]")
+    last = "v1"
+    if rain:
+        rain_src = (f"color=c=0x808080:s=270x480:r=30:d={total:.2f},noise=alls=100:allf=u,"
+                    f"format=gray,gblur=sigma=0.3:sigmaV=14,eq=contrast=10:brightness=-0.3,"
+                    f"scroll=vertical=-0.05,scale=1080:1920:flags=bicubic,format=gbrp")
+        inputs += ["-f", "lavfi", "-i", rain_src]
+        en = "+".join(f"between(t,{a:.2f},{b:.2f})" for a, b in rain)
+        vg += (f";[v1][5:v]blend=all_mode=screen:all_opacity=0.3:"
+               f"enable='{en}':shortest=1[v2]")
+        last = "v2"
+    vg += f";[{last}]subtitles={W}/subs.srt:force_style='{style}'[v]"
+    ag = (f"[1:a]adelay=700|700,volume=1.5[vo];"
+          f"[2:a]volume=0.95[sx];"
+          f"[3:a]volume=0.10,afade=t=in:d=2,afade=t=out:st={total-2:.2f}:d=2[m];"
+          f"[vo][sx][m]amix=inputs=3:duration=longest:normalize=0,"
+          f"alimiter=limit=0.95[a]")
     out = OUT / "video.mp4"
-    run(["ffmpeg", "-y", "-i", str(raw), "-i", voice,
-         "-stream_loop", "-1", "-i", music,
-         "-filter_complex", fc, "-map", "[v]", "-map", "[a]",
+    run(["ffmpeg", "-y", "-loglevel", "error", *inputs,
+         "-filter_complex", vg + ";" + ag, "-map", "[v]", "-map", "[a]",
          "-t", f"{total:.3f}", "-c:v", "libx264", "-preset", "veryfast",
          "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
          "-movflags", "+faststart", str(out)])
@@ -530,13 +761,15 @@ if __name__ == "__main__":
     total = timeline[-1][0] + timeline[-1][2] + 1.8
     print(f"Total length: {total:.1f}s")
 
+    durs = [t[2] for t in timeline]
+    durs[0] += 0.7
+    durs[-1] += 1.8
+    sfx_track, flashes, rain = build_sfx_track(data["parts"], timeline, durs)
+
     raw = None
     if VISUAL_MODE == "cartoon":
         images = fetch_cartoon_images(data["parts"], data["cast"])
         if images:
-            durs = [t[2] for t in timeline]
-            durs[0] += 0.7
-            durs[-1] += 1.8
             raw = build_cartoon_track(images, data["parts"], durs)
         else:
             print("Cartoon images nahi bani, stock video fallback use ho raha hai")
@@ -546,7 +779,7 @@ if __name__ == "__main__":
         raw = build_video_track(clips, total)
 
     music = get_music(total)
-    video = final_video(raw, voice, music, total)
+    video = final_video(raw, voice, sfx_track, music, total, flashes, rain)
     print("Video ready:", video, f"({total:.1f}s)")
 
     if UPLOAD:
